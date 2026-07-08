@@ -1,0 +1,177 @@
+import socket
+import time
+import datetime
+import streamlit as st
+
+# --- STREAMLIT UI DESIGN ---
+st.set_page_config(page_title="Impressão de Etiquetas EXP", page_icon="🏷️", layout="centered")
+
+# --- SIDEBAR CONFIGURATIONS ---
+st.sidebar.header("⚙️ Configurações da Impressora")
+printer_ip = st.sidebar.text_input("IP da Impressora", value="10.55.22.240")
+printer_port = st.sidebar.number_input("Porta", value=9100, step=1)
+
+
+def send_zpl_raw(sock, zpl_string):
+    """Helper to encode and send ZPL commands."""
+    sock.sendall(zpl_string.encode('utf-8'))
+    time.sleep(0.3)
+
+def generate_regular_zpl(municipio, data_exp, ordem, current_idx, total_tags, total_tags_formatado):
+    """Generates the standard ZPL template for a numbered tag."""
+    barcode_counter = str(current_idx).zfill(3)
+    print_counter = str(current_idx).zfill(2)
+    
+    return fr"""^XA
+^MMT
+^PW783
+^LL384
+^LS0
+^FT339,73^A0N,62,61^FH\^CI28^FD{municipio.upper()}^FS^CI27
+^FT16,71^A0N,62,61^FH\^CI28^FDEXPEDIÇÃO:^FS^CI27
+^FT16,134^A0N,45,46^FH\^CI28^FDDATA:^FS^CI27
+^FT138,134^A0N,45,46^FH\^CI28^FD{data_exp}^FS^CI27
+^FT16,185^A0N,45,46^FH\^CI28^FDPEDIDO:^FS^CI27
+^FT183,185^A0N,45,46^FH\^CI28^FD{ordem}^FS^CI27
+^FO2,7^GB771,369,4^FS
+^FO659,333^GFA,373,512,16,:Z64:eJxlkD1qxDAQhZ9xDIYUZgvXOUIOsIVcKL0L6z6CbQx7Cd8g7bJFHMhFVPoIZgWezJMES8jDI0v+9Dw/gAc08gq8WAtYawfd6w4mylJHiQ+gPvTcOzc2TgVUE7nI8S6qb3TkRD2XAU3ia9GC7pb9WSOaUc+YryK7n9cd3Y4kMvQjnySJAXjdYUI+9+Rq7lljyxK2lskT149MMWhyR26WVMK9/sLqn9xVDo4/WwNbEPGHF3JX+MAb9Aeco/Yf4uWB4h9PJ/KpcLOhlSA/B7KfeZV/ZL5AW9eX+bxlf5V56kLBdpUwzxLeZEeZ38Ao/CxRvMbSxYAyP15Ck9pL8wfr7yQU//SHc/JmvaNO7f/TLySEld0=:7C7C
+^FT515,177^A0N,102,101^FD{print_counter}/{total_tags_formatado}^FS
+^BY2,2,70
+^FO16,215^BCN,70,N,N,N^FDEXP{ordem}{barcode_counter}ARQ^FS
+^FT16,325^A0N,45,46^FDEXP{ordem}{barcode_counter}ARQ^FS
+^PQ1,0,1,Y
+^XZ"""
+
+def print_zebra_tags(modo, municipio, data_exp, ordem, total_tags, repack, target_tag, ip, port):
+    """Handles both batch printing and single-tag reprinting using UI printer settings."""
+    try:
+        status_text = st.empty()
+        progress_bar = st.progress(0.0)
+        
+        status_text.info(f"Conectando à impressora em {ip}:{port}...")
+        
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect((ip, port))
+            
+            total_tags_formatado = str(total_tags).zfill(2)
+
+            # --- MODE 2: PRINT A SPECIFIC TAG ONLY ---
+            if modo == "Etiqueta Específica":
+                status_text.text(f"Reimprimindo etiqueta {target_tag}/{total_tags_formatado}...")
+                zpl_command = generate_regular_zpl(municipio, data_exp, ordem, target_tag, total_tags, total_tags_formatado)
+                send_zpl_raw(s, zpl_command)
+                
+            # --- MODE 1: PRINT EVERYTHING ---
+            else:
+                # Loop through regular tags
+                for i in range(1, total_tags + 1):
+                    status_text.text(f"Imprimindo etiqueta {i}/{total_tags_formatado} do pedido: {ordem}...")
+                    progress_bar.progress(i / (total_tags + (1 if repack == "Sim" else 0) + 1))
+                    
+                    zpl_command = generate_regular_zpl(municipio, data_exp, ordem, i, total_tags, total_tags_formatado)
+                    send_zpl_raw(s, zpl_command)
+
+                # Repack Tag
+                if repack == "Sim":
+                    repack_i = total_tags + 1
+                    repack_barcode_counter = str(repack_i).zfill(3)
+                    repack_print_counter = str(repack_i).zfill(2)
+                    
+                    status_text.text(f"Imprimindo etiqueta de REPACK ({repack_print_counter}/{total_tags_formatado})...")
+                    
+                    zpl_repack = fr"""^XA
+^MMT
+^PW783
+^LL384
+^LS0
+^FT339,73^A0N,62,61^FH\^CI28^FD{municipio.upper()}^FS^CI27
+^FT16,71^A0N,62,61^FH\^CI28^FDEXPEDIÇÃO:^FS^CI27
+^FT16,134^A0N,45,46^FH\^CI28^FDDATA:^FS^CI27
+^FT138,134^A0N,45,46^FH\^CI28^FD{data_exp}^FS^CI27
+^FT16,185^A0N,45,46^FH\^CI28^FDPEDIDO:^FS^CI27
+^FT183,185^A0N,45,46^FH\^CI28^FD{ordem}^FS^CI27
+^FO2,7^GB771,369,4^FS
+^FO659,333^GFA,373,512,16,:Z64:eJxlkD1qxDAQhZ9xDIYUZgvXOUIOsIVcKL0L6z6CbQx7Cd8g7bJFHMhFVPoIZgWezJMES8jDI0v+9Dw/gAc08gq8WAtYawfd6w4mylJHiQ+gPvTcOzc2TgVUE7nI8S6qb3TkRD2XAU3ia9GC7pb9WSOaUc+YryK7n9cd3Y4kMvQjnySJAXjdYUI+9+Rq7lljyxK2lskT149MMWhyR26WVMK9/sLqn9xVDo4/WwNbEPGHF3JX+MAb9Aeco/Yf4uWB4h9PJ/KpcLOhlSA/B7KfeZV/ZL5AW9eX+bxlf5V56kLBdpUwzxLeZEeZ38Ao/CxRvMbSxYAyP15Ck9pL8wfr7yQU//SHc/JmvaNO7f/TLySEld0=:7C7C
+^FT515,177^A0N,102,101^FD{repack_print_counter}/{total_tags_formatado}^FS
+^BY2,2,70
+^FO16,215^BCN,70,N,N,N^FDREPACK{ordem}{repack_barcode_counter}^FS
+^FT16,325^A0N,45,46^FDREPACK{ordem}{repack_barcode_counter}^FS
+^PQ1,0,1,Y
+^XZ"""
+                    send_zpl_raw(s, zpl_repack)
+
+                # Final Order Tag
+                final_i = 0
+                final_print_counter = str(final_i).zfill(2)
+                status_text.text(f"Imprimindo etiqueta somente com o pedido ({final_print_counter}/{total_tags_formatado})...")
+                
+                zpl_final_ordem = fr"""^XA
+^MMT
+^PW783
+^LL384
+^LS0
+^FT339,73^A0N,62,61^FH\^CI28^FD{municipio.upper()}^FS^CI27
+^FT16,71^A0N,62,61^FH\^CI28^FDEXPEDIÇÃO:^FS^CI27
+^FT16,134^A0N,45,46^FH\^CI28^FDDATA:^FS^CI27
+^FT138,134^A0N,45,46^FH\^CI28^FD{data_exp}^FS^CI27
+^FT16,185^A0N,45,46^FH\^CI28^FDPEDIDO:^FS^CI27
+^FT183,185^A0N,45,46^FH\^CI28^FD{ordem}^FS^CI27
+^FO2,7^GB771,369,4^FS
+^FO659,333^GFA,373,512,16,:Z64:eJxlkD1qxDAQhZ9xDIYUZgvXOUIOsIVcKL0L6z6CbQx7Cd8g7bJFHMhFVPoIZgWezJMES8jDI0v+9Dw/gAc08gq8WAtYawfd6w4mylJHiQ+gPvTcOzc2TgVUE7nI8S6qb3TkRD2XAU3ia9GC7pb9WSOaUc+YryK7n9cd3Y4kMvQjnySJAXjdYUI+9+Rq7lljyxK2lskT149MMWhyR26WVMK9/sLqn9xVDo4/WwNbEPGHF3JX+MAb9Aeco/Yf4uWB4h9PJ/KpcLOhlSA/B7KfeZV/ZL5AW9eX+bxlf5V56kLBdpUwzxLeZEeZ38Ao/CxRvMbSxYAyP15Ck9pL8wfr7yQU//SHc/JmvaNO7f/TLySEld0=:7C7C
+^FT515,177^A0N,102,101^FD{final_print_counter}/{total_tags_formatado}^FS
+^BY2,2,70
+^FO16,215^BCN,70,N,N,N^FD{ordem}^FS
+^FT16,325^A0N,45,46^FD{ordem}^FS
+^PQ1,0,1,Y
+^XZ"""
+                send_zpl_raw(s, zpl_final_ordem)
+
+            progress_bar.progress(1.0)
+            status_text.success("🖨️ Impressão concluída!")
+
+    except socket.timeout:
+        st.error("❌ Erro: Tempo limite de conexão esgotado. Verifique a rede.")
+    except Exception as e:
+        st.error(f"❌ Ocorreu um erro: {e}")
+
+
+st.title("Impressão de etiquetas EXP")
+st.write("Preencha os campos para iniciar a impressão.")
+st.markdown("---")
+
+# Mode Selection
+modo = st.selectbox("Selecione o modo de operação:", ["Sequência Completa", "Etiqueta Específica"])
+
+# 1. Municipio Selection
+municipio = st.selectbox("Especifique o município:", ["Itajaí", "Cachoeirinha", "Passo Fundo"])
+
+# 2. Date Input
+data_selecionada = st.date_input("Selecione a data de expedição:", datetime.date.today())
+data_exp = data_selecionada.strftime("%d/%m/%Y")
+
+# 3. Order input
+ordem = st.text_input("Cole o número da ordem/pedido (10 dígitos):", max_chars=10).strip()
+
+# 4. Total Quantity (Always needed to calculate denominator, e.g. XX/25)
+total_tags = st.number_input("Número de pallets nesta ordem/pedido:", min_value=1, step=1, value=1)
+
+# Dynamic UI adjustments based on Mode Selection
+target_tag = None
+repack = "Não"
+
+if modo == "Etiqueta Específica":
+    # Ask exactly which tag to reprint out of the total limit
+    target_tag = st.number_input("Qual número de etiqueta deseja reimprimir?", min_value=1, max_value=int(total_tags), step=1, value=1)
+else:
+    # Only show repack choice if printing the full batch
+    repack_bool = st.checkbox("Imprimir a etiqueta de repack?")
+    repack = "Sim" if repack_bool else "Não"
+
+# Form validation & submission button
+if st.button("Iniciar Impressão", type="primary"):
+    if not ordem.isdigit() or len(ordem) != 10:
+        st.warning("⚠️ Atenção: O número da ordem deve conter exatamente 10 dígitos numéricos antes de prosseguir.")
+    else:
+        # Pass values dynamically from the sidebar to the script logic
+        print_zebra_tags(modo, municipio, data_exp, ordem, total_tags, repack, target_tag, printer_ip, printer_port)
